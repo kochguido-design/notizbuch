@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Übersicht">
+<meta name="theme-color" content="#141413">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<title>Übersicht</title>
+<style>
+  #vk-tor{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#141413;color:#fcfcfb;
+    font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;padding:24px;z-index:9999}
+  #vk-tor .vk-karte{width:min(340px,100%);display:flex;flex-direction:column;gap:14px}
+  #vk-tor h1{font-size:22px;font-weight:600;margin:0 0 6px}
+  #vk-tor p{margin:0;color:#b9b8b2;font-size:15px}
+  #vk-tor input[type=password]{font:inherit;font-size:17px;padding:12px 14px;border-radius:10px;border:1px solid #3a3a37;
+    background:#1f1f1d;color:inherit;letter-spacing:.06em}
+  #vk-tor label{display:flex;gap:10px;align-items:center;color:#b9b8b2;font-size:15px}
+  #vk-tor button{font:inherit;font-weight:600;padding:12px;border-radius:10px;border:0;background:#fcfcfb;color:#141413}
+  #vk-tor button.vk-zweit{background:transparent;color:#fcfcfb;border:1px solid #3a3a37}
+  #vk-tor button:disabled{opacity:.5}
+  #vk-tor .vk-oder{text-align:center;font-size:13px;color:#8f8e88}
+  #vk-tor [hidden]{display:none!important}
+  #vk-meldung,#vk-bio-meldung{min-height:1.4em;color:#f0a39b;font-size:14px;margin:0}
+  #vk-stand{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(8px + env(safe-area-inset-bottom));z-index:9000;
+    font:12px/1 -apple-system,system-ui,sans-serif;padding:7px 11px;border-radius:999px;background:rgba(20,20,19,.82);
+    color:#e8e7e1;border:1px solid rgba(255,255,255,.14);white-space:nowrap;cursor:pointer;-webkit-backdrop-filter:blur(6px);
+    backdrop-filter:blur(6px)}
+  #btn-refresh{display:none!important}
+</style>
+</head>
+<body>
+<div id="vk-tor">
+  <form id="vk-form" class="vk-karte" autocomplete="on">
+    <h1>Übersicht</h1>
+    <button id="vk-bio" type="button" hidden>Mit Face ID / Touch ID öffnen</button>
+    <div id="vk-oder" class="vk-oder" hidden>oder mit Passwort</div>
+    <input type="text" name="username" autocomplete="username" value="Übersicht" hidden>
+    <input id="vk-pw" type="password" name="password" autocomplete="current-password" placeholder="Passwort"
+           autocapitalize="characters" autocorrect="off" spellcheck="false">
+    <label id="vk-bio-wahl" hidden><input type="checkbox" id="vk-bio-an" checked> <span id="vk-bio-wahl-text">Danach Face ID / Touch ID einrichten</span></label>
+    <button id="vk-los" type="submit">Öffnen</button>
+    <p id="vk-meldung" role="status"></p>
+  </form>
+  <div id="vk-einrichten" class="vk-karte" hidden>
+    <h1>Face ID / Touch ID</h1>
+    <p id="vk-bio-text">Künftig öffnet sich die Seite mit Face ID oder Fingerabdruck. Das iPhone legt dafür einen Passkey
+      „Übersicht“ an. Das Passwort bleibt als Ersatz.</p>
+    <button id="vk-bio-ja" type="button">Einrichten</button>
+    <button id="vk-bio-nein" type="button" class="vk-zweit">Überspringen</button>
+    <p id="vk-bio-meldung" role="status"></p>
+  </div>
+</div>
+<script>
+/* Lader (öffentlich, darum ohne Namen und Inhalte). Öffentlich ist nur diese Datei; app.bin und daten.bin
+   sind mit AES-GCM verschlüsselt, der Schlüssel entsteht im Browser aus dem Passwort (PBKDF2-SHA256). Danach läuft die
+   echte App aus dem Paket; jede Anfrage an /api/ beantwortet die Momentaufnahme, Schreiben wird abgewiesen.
+
+   Face ID / Touch ID: ein Passkey dieser Seite mit der WebAuthn-Erweiterung „prf“. Nur nach Face ID oder Fingerabdruck
+   gibt das Gerät ein festes Geheimnis heraus; daraus entsteht der Schlüssel, mit dem der Seitenschlüssel in IndexedDB
+   verschlüsselt liegt. Ohne Face ID/Touch ID ist der gespeicherte Eintrag wertlos. Das Passwort bleibt der Ersatzweg. */
+(() => {
+  "use strict";
+  const SALZ = "YcFwd+etUSkgec72XZTkUw==", RUNDEN = 600000, V = "vk-handy-v1", WEG = new Set(["live", "_", "t", "ts"]);
+  const enc = new TextEncoder(), $ = id => document.getElementById(id);
+  const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const b64url = u => btoa(String.fromCharCode(...new Uint8Array(u))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const norm = pw => pw.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const meldung = t => { $("vk-meldung").textContent = t; };
+  const bioMeldung = t => { $("vk-bio-meldung").textContent = t; };
+  const zufall = n => crypto.getRandomValues(new Uint8Array(n));
+  const PRF_SALZ = enc.encode(V + "/prf");
+  const wahlZeigen = (text, an) => { $("vk-bio-wahl-text").textContent = text; $("vk-bio-an").checked = an; $("vk-bio-wahl").hidden = false; };
+  const passkeyVergessen = async id => {                         // Passkey, den die Seite nicht mehr braucht, am Gerät abmelden
+    try { if (PublicKeyCredential.signalUnknownCredential)
+      await PublicKeyCredential.signalUnknownCredential({ rpId: location.hostname, credentialId: b64url(id) }); } catch (_) {} };
+
+  /* Seitenschlüssel: 32 Bytes aus dem Passwort; benutzt wird ein nicht exportierbarer CryptoKey */
+  async function rohAus(pw) {
+    const basis = await crypto.subtle.importKey("raw", enc.encode(norm(pw)), "PBKDF2", false, ["deriveBits"]);
+    return new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: b64(SALZ), iterations: RUNDEN },
+      basis, 256));
+  }
+  const schluesselAus = roh => crypto.subtle.importKey("raw", roh, { name: "AES-GCM" }, false, ["decrypt"]);
+  /* eigener Schlüssel für die Kurs-Zuordnung, die das Handy in IndexedDB merkt (welches Papier welche Notierung hat) */
+  async function kurseSchluessel(roh) {
+    const basis = await crypto.subtle.importKey("raw", roh, "HKDF", false, ["deriveKey"]);
+    return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: enc.encode(V + "/kurse") },
+      basis, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  }
+
+  const idb = () => new Promise((ok, nein) => { const r = indexedDB.open("vk-handy", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("k"); r.onsuccess = () => ok(r.result); r.onerror = () => nein(r.error); });
+  async function speicher(art, name, wert) {
+    try { const db = await idb();
+      return await new Promise(ok => { const st = db.transaction("k", art === "lesen" ? "readonly" : "readwrite").objectStore("k");
+        const q = art === "lesen" ? st.get(name) : art === "schreiben" ? st.put(wert, name) : st.delete(name);
+        q.onsuccess = () => ok(q.result || null); q.onerror = () => ok(null); });
+    } catch (_) { return null; }
+  }
+
+  /* ------------------------------------------------------------ Face ID / Touch ID (Passkey mit PRF) */
+  async function bioMoeglich() {
+    try {
+      if (!window.PublicKeyCredential || !PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable) return false;
+      if (!(await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())) return false;
+      if (PublicKeyCredential.getClientCapabilities) {
+        const f = await PublicKeyCredential.getClientCapabilities();
+        if (f && f["extension:prf"] === false) return false;
+      }
+      return true;
+    } catch (_) { return false; }
+  }
+  const prfAus = c => { const e = c && c.getClientExtensionResults ? c.getClientExtensionResults() : {};
+    return { an: !!(e.prf && (e.prf.enabled || e.prf.results)), erst: e.prf && e.prf.results && e.prf.results.first }; };
+  async function huelle(prf) {                                  // Geheimnis des Passkeys → Schlüssel für den Eintrag
+    const basis = await crypto.subtle.importKey("raw", prf, "HKDF", false, ["deriveKey"]);
+    return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: enc.encode(V + "/bio") },
+      basis, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  }
+  let offen = null;                                             // laufende Passkey-Abfrage: vor der nächsten abbrechen
+  const signal = () => { if (offen) offen.abort(); offen = new AbortController(); return offen.signal; };
+  async function prfHolen(id) {                                 // zeigt Face ID / Touch ID
+    const a = await navigator.credentials.get({ signal: signal(), publicKey: {
+      challenge: zufall(32), allowCredentials: [{ type: "public-key", id }], userVerification: "required", timeout: 120000,
+      extensions: { prf: { eval: { first: PRF_SALZ } } } } });
+    const p = prfAus(a);
+    if (!p.erst) throw new Error("ohne-prf");
+    return p.erst;
+  }
+  async function bioSpeichern(id, prf, roh) {
+    const iv = zufall(12);
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(V + "/bio") },
+      await huelle(prf), roh));
+    await speicher("schreiben", "bio", { id: new Uint8Array(id), iv, ct });
+    try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (_) {}
+  }
+  async function bioOeffnen(bio) {
+    const prf = await prfHolen(bio.id);
+    const roh = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: bio.iv, additionalData: enc.encode(V + "/bio") },
+      await huelle(prf), bio.ct));
+    return roh;
+  }
+
+  /* Einrichten nach dem Entsperren: jeder Schritt mit eigenem Tippen (Safari verlangt das für Passkeys) */
+  function einrichten(roh) {
+    return new Promise(async fertig => {
+      const altes = await speicher("lesen", "bio");              // Passkey von früher (Passwort geändert): nur bestätigen
+      let id = altes && altes.id && !altes.ct ? altes.id : null, schritt = id ? "holen" : "anlegen";
+      $("vk-form").hidden = true; $("vk-einrichten").hidden = false;
+      if (id) { $("vk-bio-text").textContent = "Der Zugang hat sich geändert. Einmal mit Face ID oder Fingerabdruck bestätigen, dann öffnet sich die Seite wieder so.";
+        $("vk-bio-ja").textContent = "Bestätigen"; }
+      const weiter = () => { $("vk-einrichten").hidden = true; fertig(); };
+      $("vk-bio-nein").onclick = weiter;
+      $("vk-bio-ja").onclick = async () => {
+        $("vk-bio-ja").disabled = true; bioMeldung("");
+        try {
+          if (schritt === "anlegen") {
+            const name = "Übersicht" + (navigator.standalone ? " (Home-Bildschirm)" : "");
+            const c = await navigator.credentials.create({ signal: signal(), publicKey: {
+              rp: { name: "Übersicht" }, user: { id: zufall(16), name, displayName: name }, challenge: zufall(32),
+              pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+              authenticatorSelection: { authenticatorAttachment: "platform", residentKey: "preferred", userVerification: "required" },
+              attestation: "none", timeout: 120000, extensions: { prf: { eval: { first: PRF_SALZ } } } } });
+            const p = prfAus(c);
+            if (!p.an) {                                          // Gerät kann es nicht: Passkey gleich wieder abmelden
+              await passkeyVergessen(c.rawId);
+              $("vk-bio-text").textContent = "Dieses Gerät kann die Seite nicht per Face ID entschlüsseln (iOS 18 oder neuer nötig). Es bleibt beim Passwort.";
+              $("vk-bio-ja").hidden = true; $("vk-bio-nein").textContent = "Weiter"; return;
+            }
+            id = new Uint8Array(c.rawId);
+            if (altes && altes.id && altes.ct) passkeyVergessen(altes.id);   // ersetzt einen nicht mehr brauchbaren
+            if (p.erst) { await bioSpeichern(id, p.erst, roh); bioMeldung(""); return weiter(); }
+            await speicher("schreiben", "bio", { id });           // Passkey merken, falls der zweite Schritt abbricht
+            schritt = "holen";
+            $("vk-bio-text").textContent = "Passkey angelegt. Einmal mit Face ID oder Fingerabdruck bestätigen, dann ist es fertig.";
+            $("vk-bio-ja").textContent = "Bestätigen";
+          } else {
+            await bioSpeichern(id, await prfHolen(id), roh);
+            return weiter();
+          }
+        } catch (x) {
+          bioMeldung(x && x.name === "NotAllowedError" ? "Abgebrochen. Noch einmal versuchen oder überspringen."
+            : x && x.message === "ohne-prf" ? "Das Gerät hat das Geheimnis nicht herausgegeben. Es bleibt beim Passwort."
+            : "Hat nicht geklappt (" + ((x && x.name) || "Fehler") + ").");
+        } finally { $("vk-bio-ja").disabled = false; }
+      };
+    });
+  }
+
+  /* ------------------------------------------------------------ Entschlüsseln und App starten */
+  async function oeffnen(key, name, zusatz, bekannt) {
+    const r = await fetch(name, { cache: "no-cache" });
+    if (!r.ok) throw new Error(name + " fehlt (" + r.status + ")");
+    const buf = new Uint8Array(await r.arrayBuffer());
+    const kopf = Array.from(buf.slice(0, 12)).join(",");
+    if (bekannt && kopf === bekannt) return null;             // unverändert
+    const klar = await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(0, 12), additionalData: enc.encode(V + "/" + zusatz) },
+      key, buf.slice(12));
+    const text = await new Response(new Blob([klar]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+    return { obj: JSON.parse(text), kopf };
+  }
+
+  const standText = s => { const d = new Date(s); const z = n => String(n).padStart(2, "0");
+    return "Stand " + z(d.getDate()) + "." + z(d.getMonth() + 1) + ". " + z(d.getHours()) + ":" + z(d.getMinutes()); };
+
+  function starten(app, daten, key, kopf, kurseKey) {
+    const vk = { daten, key, kopf, urls: {} };
+    /* Kurse direkt im Handy (live.js aus dem verschlüsselten Paket): Wertpapiere und Devisen von onvista, Krypto von
+       CoinGecko. Hinaus gehen nur ISINs, Notierungsnummern und Coin-Namen, nie Beträge. Ohne Kurse bleibt alles beim Stand vom Mac. */
+    let live = null, pille = null;
+    const pilleText = () => { if (pille) pille.textContent = standText(vk.daten.stand) + (live && live.text() ? " · " + live.text() : "") + " · nur lesen"; };
+    if (app.live && kurseKey) {
+      try { const el = document.createElement("script"); el.textContent = app.live; document.head.appendChild(el);
+        live = window.vkLiveErstellen({ daten: () => vk.daten, lesen: k => speicher("lesen", k), schreiben: (k, v) => speicher("schreiben", k, v),
+          schluessel: kurseKey, neu: pilleText });
+      } catch (x) { console.warn("Handy-Kurse aus:", x); live = null; }
+    }
+    for (const [p, f] of Object.entries(app.dateien)) if (f.b64) vk.urls[p] = URL.createObjectURL(new Blob([b64(f.b64)], { type: f.typ }));
+    /* Bild-Adressen tragen oft „?v=…“ (Cache-Brecher): mit ersetzen, sonst findet die blob-URL nichts */
+    const urlsErsetzen = t => t.replace(/\/static\/[A-Za-z0-9_\-.\/%]+(\?[A-Za-z0-9=&_.-]*)?/g, (m, q) => {
+      const pfad = q ? m.slice(0, -q.length) : m; return vk.urls[pfad] || vk.urls[decodeURI(pfad)] || m; });
+    const antwort = (obj, status) => new Response(JSON.stringify(obj), { status, headers: { "content-type": "application/json" } });
+    const schluessel = x => { const teile = x.search.slice(1).split("&").filter(p => p && !WEG.has(p.split("=")[0]));
+      return x.pathname + (teile.length ? "?" + teile.join("&") : ""); };
+
+    const echt = window.fetch.bind(window);
+    window.fetch = async (eingabe, opt = {}) => {
+      const roh = typeof eingabe === "string" ? eingabe : (eingabe && eingabe.url) || String(eingabe);
+      const x = new URL(roh, location.href);
+      if (x.origin !== location.origin || !(x.pathname.startsWith("/api/") || x.pathname.startsWith("/static/"))) return echt(eingabe, opt);
+      if (x.pathname.startsWith("/static/")) {
+        const f = app.dateien[x.pathname];
+        if (!f) return antwort({ detail: "nicht im Paket" }, 404);
+        return new Response(f.b64 ? b64(f.b64) : f.text, { status: 200, headers: { "content-type": f.typ } });
+      }
+      const methode = String(opt.method || (typeof eingabe === "object" && eingabe.method) || "GET").toUpperCase();
+      if (methode !== "GET") return antwort({ detail: "Auf dem Handy nur lesen – am Mac ändern." }, 403);
+      const e = vk.daten.api[schluessel(x)];
+      if (!e) { (window.__vkFehlt = window.__vkFehlt || []).push(schluessel(x));   // zur Prüfung der Vollständigkeit
+        return antwort({ detail: "Nicht im Handy-Stand enthalten (nur am Mac)." }, 404); }
+      let body = urlsErsetzen(live ? live.anpassen(schluessel(x), e.b) : e.b);
+      if (x.pathname === "/api/status") {
+        try { const s = JSON.parse(body); s.run_id = String(s.run_id) + "/" + vk.daten.stand; s.import_laeuft = false;
+          if (live) live.status(s); body = JSON.stringify(s); } catch (_) {}
+      }
+      return new Response(body, { status: e.s || 200, headers: { "content-type": e.t || "application/json" } });
+    };
+
+    /* echte App aufbauen: Stil, Körper, dann die Skripte in ihrer Reihenfolge */
+    const doc = new DOMParser().parseFromString(app.index, "text/html");
+    for (const a of doc.documentElement.attributes) if (a.name !== "lang") document.documentElement.setAttribute(a.name, a.value);
+    for (const l of doc.querySelectorAll('link[rel="stylesheet"]')) {
+      const f = app.dateien[new URL(l.getAttribute("href"), location.href).pathname];
+      if (f) { const s = document.createElement("style"); s.textContent = urlsErsetzen(f.text); document.head.appendChild(s); }
+    }
+    const skripte = [...doc.querySelectorAll("script")];
+    skripte.forEach(s => s.remove());
+    $("vk-tor").remove();
+    document.body.className = doc.body.className;
+    for (const n of [...doc.body.childNodes]) document.body.appendChild(document.importNode(n, true));
+    for (const i of document.querySelectorAll("img[src^='/static/']")) i.src = urlsErsetzen(i.getAttribute("src"));
+    for (const s of (daten.aus || [])) for (const a of document.querySelectorAll('nav a[href="#' + s + '"]')) a.remove();
+    pille = document.createElement("div"); pille.id = "vk-stand"; pilleText();
+    pille.title = "Stand vom Mac; Kurse von Wertpapieren, Devisen und Krypto holt das Handy selbst. Tippen: abmelden";
+    pille.onclick = async () => { if (confirm("Auf diesem Gerät abmelden? Danach fragt die Seite wieder nach dem Passwort.")) {
+      await speicher("loeschen", "bio"); await speicher("loeschen", "schluessel"); await speicher("loeschen", "kurse");
+      location.replace(location.pathname); } };
+    document.body.appendChild(pille);
+    for (const s of skripte) {
+      const el = document.createElement("script");
+      const src = s.getAttribute("src");
+      el.textContent = src ? ((app.dateien[new URL(src, location.href).pathname] || {}).text || "") : s.textContent;
+      document.body.appendChild(el);
+    }
+    if (live) live.starten();
+
+    /* neuer Stand: alle 5 Minuten und beim Zurückkehren nachsehen; die App zeichnet dann über /api/status (run_id) neu */
+    let pruefe = false;
+    const nachsehen = async () => {
+      if (pruefe || document.hidden) return; pruefe = true;
+      try { const n = await oeffnen(vk.key, "daten.bin", "daten", vk.kopf);
+        if (n) { vk.daten = n.obj; vk.kopf = n.kopf; pilleText(); } } catch (_) {}
+      finally { pruefe = false; }
+    };
+    setInterval(nachsehen, 5 * 60 * 1000);
+    /* länger als 5 Minuten im Hintergrund: auf Geräten mit Face ID / Touch ID wieder sperren (Neuladen → Face ID) */
+    let weg = 0;
+    document.addEventListener("visibilitychange", async () => {
+      if (document.hidden) { weg = Date.now(); return; }
+      if (weg && Date.now() - weg > 5 * 60 * 1000) {
+        const b = await speicher("lesen", "bio");
+        if (b && b.ct) { location.replace(location.pathname); return; }
+      }
+      nachsehen();
+    });
+  }
+
+  /* roh → entschlüsseln; danach ggf. Face ID einrichten (anbieten = nach Passwort oder geheimem Link) */
+  async function laden(roh, anbieten) {
+    const key = await schluesselAus(roh);
+    const [app, daten] = await Promise.all([oeffnen(key, "app.bin", "app"), oeffnen(key, "daten.bin", "daten")]);
+    await speicher("loeschen", "schluessel");                  // alter „gemerkter“ Schlüssel ohne Face ID: weg
+    if (anbieten) await einrichten(roh);
+    let kk = null; try { kk = await kurseSchluessel(roh); } catch (_) {}
+    starten(app.obj, daten.obj, key, daten.kopf, kk);
+  }
+
+  let bio = null, bioGeht = false;
+  async function mitBio(auto) {
+    $("vk-bio").disabled = true; meldung(auto ? "" : "Face ID / Touch ID …");
+    let roh;
+    try { roh = await bioOeffnen(bio); }
+    catch (x) { $("vk-bio").disabled = false;
+      if (auto) { meldung(""); return; }
+      meldung(x && x.name === "NotAllowedError" ? "Nicht entsperrt. Noch einmal tippen oder das Passwort eingeben."
+        : "Face ID / Touch ID hat nicht geklappt. Bitte das Passwort eingeben.");
+      wahlZeigen("Face ID / Touch ID neu einrichten", false); return; }
+    meldung("Öffne …");
+    try { await laden(roh, false); }
+    catch (_) {                                                 // neues Passwort: Passkey behalten, Eintrag neu bilden
+      await speicher("schreiben", "bio", { id: bio.id }); bio = null;
+      $("vk-bio").hidden = $("vk-oder").hidden = true; $("vk-bio").disabled = false; $("vk-los").classList.remove("vk-zweit");
+      wahlZeigen("Danach Face ID / Touch ID einrichten", true);
+      meldung("Der Zugang hat sich geändert. Bitte einmal das Passwort eingeben."); $("vk-pw").focus(); }
+  }
+
+  async function los() {
+    if (!window.crypto || !crypto.subtle || !window.DecompressionStream) {
+      meldung("Dieser Browser kann die Seite nicht entschlüsseln (iOS ab 16.4 nötig)."); return; }
+    bioGeht = await bioMoeglich();
+    const gespeichert = await speicher("lesen", "bio");
+    bio = bioGeht && gespeichert && gespeichert.ct ? gespeichert : null;
+    const m = location.hash.match(/^#k=([A-Za-z0-9-]+)/);
+    if (m) {                                                    // geheimer Link: sofort aus der Adresszeile entfernen
+      history.replaceState(null, "", location.pathname + location.search);
+      meldung("Entsperre …");
+      try { await laden(await rohAus(m[1]), bioGeht && !bio); return; } catch (_) { meldung("Der Link passt nicht zum aktuellen Stand."); }
+    }
+    if (bio) { $("vk-bio").hidden = $("vk-oder").hidden = false; $("vk-los").classList.add("vk-zweit"); mitBio(true); }
+    else { if (bioGeht) wahlZeigen("Danach Face ID / Touch ID einrichten", true); $("vk-pw").focus(); }
+  }
+
+  $("vk-bio").addEventListener("click", () => mitBio(false));
+  $("vk-form").addEventListener("submit", async ev => {
+    ev.preventDefault();
+    const pw = $("vk-pw").value;
+    if (norm(pw).length < 8) { meldung("Passwort zu kurz."); return; }
+    $("vk-los").disabled = true; meldung("Entschlüssele …");
+    try { await laden(await rohAus(pw), !$("vk-bio-wahl").hidden && $("vk-bio-an").checked); }
+    catch (x) { $("vk-los").disabled = false; meldung(/fehlt/.test(String(x && x.message)) ? String(x.message) : "Passwort falsch."); }
+  });
+  los();
+})();
+</script>
+</body>
+</html>
